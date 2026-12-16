@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROFILE = "lovescout24"
 DEFAULT_DEST = "/sdcard/DCIM/Camera"
 SEED_DIR = ROOT / "scripts" / "seed_photos"
+PROFILE_PHOTOS_DIR = ROOT / "profile_photos"
 
 
 def load_env() -> dict[str, str]:
@@ -113,6 +114,14 @@ def upload_one(
     raise TimeoutError(f"timeout waiting for {dest_name}")
 
 
+def is_under_profile_photos(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(PROFILE_PHOTOS_DIR.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def media_scan(base: str, h: dict, phone_id: str, dest_dir: str) -> None:
     exe(
         base,
@@ -131,6 +140,16 @@ def main() -> int:
         "--files",
         nargs="*",
         help="Image paths (default: scripts/seed_photos/*.jpg, max 4)",
+    )
+    parser.add_argument(
+        "--delete-after",
+        action="store_true",
+        help="Remove local source files after each successful upload",
+    )
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="Never delete local sources (overrides default for profile_photos)",
     )
     args = parser.parse_args()
 
@@ -160,8 +179,13 @@ def main() -> int:
     if data.get("envStatus") != 4:
         print("Warning: phone not powered on (envStatus!=4); upload may fail", file=sys.stderr)
 
+    delete_after = args.delete_after or (
+        not args.keep and all(is_under_profile_photos(p) for p in files)
+    )
+
     print(f"Uploading {len(files)} photos to {args.dest} …")
     for i, local in enumerate(files, 1):
+        source = local.resolve()
         # unique names on device
         upload_name = f"lovescout_profile_{i}{local.suffix.lower()}"
         staging = ROOT / "scripts" / f".upload_staging_{upload_name}"
@@ -170,6 +194,9 @@ def main() -> int:
             upload_one(
                 base, h, phone_id, staging, args.dest, dest_name=upload_name
             )
+            if delete_after and source.is_file():
+                source.unlink()
+                print(f"  removed {source.relative_to(ROOT)}")
         finally:
             staging.unlink(missing_ok=True)
 

@@ -27,3 +27,11 @@ Thumbs.db
 script/.*_token
 # Auth tokens
 *_auth_token
+
+# App data (emails, chat cursors)
+data/*.json
+data/*.tmp
+data/chats/
+data/grok_keys.txt
+
+Lovoo Bot 03.11.26/
