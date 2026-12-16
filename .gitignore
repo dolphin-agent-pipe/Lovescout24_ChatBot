@@ -1,0 +1,29 @@
+# Large / generated folders
+apk/
+decompiled/
+profile_photos/
+
+# Secrets
+.env
+.env.*
+
+# Temporary files
+tmp_*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Logs
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+script/.*_token
+# Auth tokens
+*_auth_token
