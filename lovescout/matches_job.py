@@ -6,11 +6,18 @@ import traceback
 
 import requests
 
-from lovescout.api import HOST, headers, read_saved_token, saved_token_expired_at
+from lovescout.api import HOST, expiry_iso, headers, read_saved_token, saved_token_expired_at, token_expiry
 from lovescout.store import store, utc_now
 
 INTERVAL_SEC = 120
 AUTO_EXTRACT_GAP_SEC = 600
+SEND_MARGIN_SEC = 30
+
+
+def _send_after() -> float:
+    import time
+
+    return time.time() + SEND_MARGIN_SEC
 
 
 def match_count_loop(stop: threading.Event) -> None:
@@ -68,9 +75,16 @@ def refresh_profile(profile_id: str) -> None:
             match_count_at=utc_now(),
         )
         return
-    expired_at = saved_token_expired_at(token_name)
-    if expired_at:
-        _handle_expired(profile, expired_at)
+    exp = token_expiry(auth)
+    if exp is None or exp <= _send_after():
+        if exp is None:
+            store.update(
+                profile_id,
+                match_count_reason="Token expiry could not be read. It was not sent to LoveScout.",
+                match_count_at=utc_now(),
+            )
+            return
+        _handle_expired(profile, expiry_iso(auth) or saved_token_expired_at(token_name) or "")
         return
     try:
         response = requests.get(f"{HOST}/api/matches/counts", headers=headers(auth), timeout=60)
