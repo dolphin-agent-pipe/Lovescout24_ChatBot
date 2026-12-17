@@ -43,7 +43,13 @@ function when(iso) {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString();
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
 }
 
 function authReady(profile) {
@@ -74,8 +80,22 @@ async function send(url, options) {
   return data;
 }
 
+function accountState(profile) {
+  const expiredAt = profile.token_expired_at || "";
+  const refreshing = expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running");
+  if (refreshing) return { key: "run", label: "Updating" };
+  if (expiredAt) return { key: "bad", label: "Expired" };
+  if (profile.account_status === "inactive") return { key: "bad", label: "Inactive" };
+  if (profile.auth_status === "ok") return { key: "ok", label: "Active" };
+  if (profile.auth_status === "failed") return { key: "bad", label: "Failed" };
+  if (profile.auth_status === "queued" || profile.auth_status === "running") return { key: "run", label: "Working" };
+  return { key: "idle", label: "No token" };
+}
+
 function render(state) {
-  activityEl.textContent = state.activity || "Idle";
+  const activity = state.activity || "Idle";
+  activityEl.querySelector(".activity-text").textContent = activity;
+  activityEl.classList.toggle("is-busy", activity !== "Idle");
   const profiles = state.profiles || [];
   countEl.textContent = `${profiles.length} profile${profiles.length === 1 ? "" : "s"}`;
   emptyEl.hidden = profiles.length > 0;
@@ -102,11 +122,14 @@ function buildCard(profile) {
   const head = document.createElement("div");
   head.className = "card-head";
   const titleWrap = document.createElement("div");
+  titleWrap.className = "identity";
   const email = document.createElement("h2");
   email.className = "email";
   const meta = document.createElement("p");
   meta.className = "meta";
-  titleWrap.append(email, meta);
+  const badge = document.createElement("span");
+  badge.className = "account-badge";
+  titleWrap.append(email, meta, badge);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "danger remove";
@@ -125,20 +148,23 @@ function buildCard(profile) {
   match.append(number, label, updated);
   head.append(titleWrap, match, remove);
 
+  const tools = document.createElement("div");
+  tools.className = "card-tools";
   const nameLabel = document.createElement("label");
   nameLabel.className = "field";
-  nameLabel.append("MoreLogin profile name");
+  nameLabel.append("MoreLogin name");
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.className = "profile-name";
-  nameInput.placeholder = "MoreLogin profile name, if the line above is only a label";
+  nameInput.placeholder = "Same as the label, unless the phone has another name";
   nameInput.addEventListener("change", () => saveName(profile.id, nameInput));
   nameLabel.append(nameInput);
+  tools.append(nameLabel);
 
   const parts = document.createElement("div");
   parts.className = "parts";
   parts.append(authPart(), likesPart(profile.id), chatPart(profile.id));
-  card.append(head, nameLabel, parts);
+  card.append(head, tools, parts);
   return card;
 }
 
@@ -159,7 +185,7 @@ function authPart() {
   button.className = "primary auth-btn";
   button.textContent = "Get token";
   actions.append(button);
-  section.append(top, actions, reasonEl(), timeEl("auth-when"));
+  section.append(top, reasonEl(), timeEl("auth-when"), actions);
   return section;
 }
 
@@ -188,8 +214,8 @@ function likesPart(id) {
   actions.append(input, button);
   const hint = document.createElement("p");
   hint.className = "hint";
-  hint.textContent = "Default 200. Stays off until a token is saved.";
-  section.append(top, actions, reasonEl(), timeEl("likes-when"), hint);
+  hint.textContent = "Skips people already on the blacklist.";
+  section.append(top, reasonEl(), timeEl("likes-when"), hint, actions);
   return section;
 }
 
@@ -216,8 +242,8 @@ function chatPart(id) {
   actions.append(start, stop);
   const hint = document.createElement("p");
   hint.className = "hint";
-  hint.textContent = "Waits for a new incoming message, then replies. Messages already in the inbox are left alone. Reply text is not configured yet.";
-  section.append(top, actions, reasonEl(), timeEl("chat-when"), hint);
+  hint.textContent = "Replies only when their message is the latest.";
+  section.append(top, reasonEl(), timeEl("chat-when"), hint, actions);
   section.querySelector(".chat-start").addEventListener("click", () => postAction(id, "chat/start", start));
   section.querySelector(".chat-stop").addEventListener("click", () => postAction(id, "chat/stop", stop));
   return section;
@@ -233,36 +259,34 @@ function updateCard(card, profile) {
   card.querySelector(".email").textContent = profile.email;
   const phone = profile.phone_id ? `Phone ${profile.phone_id}` : "No phone linked yet";
   card.querySelector(".meta").textContent = phone;
+  const health = accountState(profile);
+  card.classList.remove("is-ok", "is-bad", "is-run", "is-idle");
+  card.classList.add(`is-${health.key}`);
+  const badge = card.querySelector(".account-badge");
+  badge.className = `account-badge ${health.key}`;
+  badge.textContent = health.label;
+
   const matchNumber = card.querySelector(".match-number");
   const matchWhen = card.querySelector(".match-when");
-  const matchBox = card.querySelector(".match-count");
-  const inactive = profile.account_status === "inactive";
   const expiredAt = profile.token_expired_at || "";
-  matchBox.classList.toggle("is-inactive", inactive || Boolean(expiredAt));
+  const inactive = profile.account_status === "inactive";
+  matchNumber.textContent = profile.match_count == null ? "—" : String(profile.match_count);
   if (expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running")) {
-    matchNumber.textContent = "Expired";
-    matchWhen.textContent = "Updating token…";
+    matchWhen.textContent = "Refreshing the token";
   } else if (expiredAt) {
-    matchNumber.textContent = "Expired";
-    matchWhen.textContent = `Token expired ${when(expiredAt)}`;
+    matchWhen.textContent = `Expired ${when(expiredAt)}`;
   } else if (inactive) {
-    matchNumber.textContent = "Inactive";
     const since = when(profile.inactive_at);
     matchWhen.textContent = since
       ? `Since ${since}`
       : (profile.match_count_reason || "LoveScout did not accept this profile.");
   } else if (profile.auth_status !== "ok") {
-    matchNumber.textContent = profile.match_count == null ? "—" : String(profile.match_count);
-    matchWhen.textContent = profile.auth_status === "failed"
-      ? "Needs a new token"
-      : "Needs a token";
+    matchWhen.textContent = profile.auth_status === "failed" ? "Needs a new token" : "";
   } else if (profile.match_count == null) {
-    matchNumber.textContent = "…";
-    matchWhen.textContent = profile.match_count_reason || "Checking…";
+    matchWhen.textContent = profile.match_count_reason || "Checking";
   } else {
-    matchNumber.textContent = String(profile.match_count);
     const stamp = when(profile.match_count_at);
-    matchWhen.textContent = profile.match_count_reason || (stamp ? `Updated ${stamp}` : "Updates every 2 minutes");
+    matchWhen.textContent = profile.match_count_reason || stamp;
   }
 
   const nameInput = card.querySelector(".profile-name");
@@ -310,6 +334,7 @@ function updateCard(card, profile) {
   card.querySelector(".likes-part").classList.toggle("is-locked", !usable);
   setStatus(card.querySelector(".likes-part .status"), profile.likes_status);
   setReason(card.querySelector(".likes-part .reason"), profile.likes_reason, profile.likes_status === "failed");
+  card.querySelector(".likes-part .hint").hidden = Boolean(profile.likes_reason);
   card.querySelector(".likes-when").textContent = when(profile.likes_at);
 
   const chatOn = profile.chat_status === "running";
@@ -329,6 +354,7 @@ function updateCard(card, profile) {
   setStatus(card.querySelector(".chat-part .status"), chatOn ? "running" : chatStatus);
   if (chatOn) card.querySelector(".chat-part .pill").textContent = "Watching";
   setReason(card.querySelector(".chat-part .reason"), profile.chat_reason, profile.chat_status === "error");
+  card.querySelector(".chat-part .hint").hidden = Boolean(profile.chat_reason);
   const replies = profile.chat_replies ? `${profile.chat_replies} replies sent` : "";
   const inbound = profile.chat_last_inbound ? `Last incoming: ${profile.chat_last_inbound}` : "";
   card.querySelector(".chat-when").textContent = [replies, inbound].filter(Boolean).join(" · ");

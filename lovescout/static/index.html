@@ -8,37 +8,42 @@
 </head>
 <body>
   <header class="top">
-    <div>
-      <p class="eyebrow">Cloud phones</p>
-      <h1>LoveScout24</h1>
-      <p class="lede">Add each cloud phone profile. A saved token unlocks likes and chat. If token extraction fails, the reason stays on the card and those actions stay off.</p>
+    <div class="brand">
+      <span class="mark" aria-hidden="true">LS</span>
+      <div>
+        <h1>LoveScout24</h1>
+        <p class="lede">Tokens, likes, and chat for each cloud phone.</p>
+      </div>
     </div>
-    <p id="activity" class="activity">Idle</p>
+    <p id="activity" class="activity"><span class="dot" aria-hidden="true"></span><span class="activity-text">Idle</span></p>
   </header>
 
-  <section class="panel">
-    <div class="panel-head">
-      <h2>Add profiles</h2>
-      <p>One profile per line. When the MoreLogin name is different, use <code>label,profileName</code>.</p>
-    </div>
-    <textarea id="emails" rows="6" placeholder="lovescout24&#10;bench, lovescout24-test-1"></textarea>
-    <div class="row-actions">
-      <button type="button" id="add" class="primary">Add Profiles</button>
-      <button type="button" id="import" class="secondary">Import .txt</button>
-      <input id="file" type="file" accept=".txt,text/plain" hidden>
-      <button type="button" id="auth-all" class="secondary">Extract all tokens</button>
-    </div>
-    <p id="banner" class="banner" hidden></p>
-  </section>
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Add profiles</h2>
+        <p>One profile per line. If the MoreLogin name differs, use <code>label, profile name</code>.</p>
+      </div>
+      <textarea id="emails" rows="4" spellcheck="false" placeholder="lovescout24&#10;bench, lovescout24-test-1"></textarea>
+      <div class="row-actions">
+        <button type="button" id="add" class="primary">Add Profiles</button>
+        <button type="button" id="import" class="secondary">Import .txt</button>
+        <input id="file" type="file" accept=".txt,text/plain" hidden>
+        <span class="grow"></span>
+        <button type="button" id="auth-all" class="secondary">Extract all tokens</button>
+      </div>
+      <p id="banner" class="banner" hidden></p>
+    </section>
 
-  <section class="list-wrap">
-    <div class="list-head">
-      <h2>Profiles</h2>
-      <p id="count">0 profiles</p>
-    </div>
-    <p id="empty" class="empty">No profiles yet. Paste a list above or import a text file.</p>
-    <div id="list"></div>
-  </section>
+    <section class="list-wrap">
+      <div class="list-head">
+        <h2>Profiles</h2>
+        <p id="count">0 profiles</p>
+      </div>
+      <p id="empty" class="empty">No profiles yet. Add a list above or import a text file.</p>
+      <div id="list"></div>
+    </section>
+  </main>
 
   <script src="/app.js"></script>
 </body>
