@@ -211,7 +211,11 @@ function likesPart(id) {
   button.type = "button";
   button.className = "primary likes-btn";
   button.textContent = "Send likes";
-  actions.append(input, button);
+  const stop = document.createElement("button");
+  stop.type = "button";
+  stop.className = "secondary likes-stop";
+  stop.textContent = "Stop";
+  actions.append(input, button, stop);
   const hint = document.createElement("p");
   hint.className = "hint";
   hint.textContent = "Skips people already on the blacklist.";
@@ -321,9 +325,15 @@ function updateCard(card, profile) {
     likesBtn.dataset.bound = "1";
     likesBtn.addEventListener("click", () => postAction(profile.id, "likes", likesBtn));
   }
+  const likesStop = card.querySelector(".likes-stop");
+  if (!likesStop.dataset.bound) {
+    likesStop.dataset.bound = "1";
+    likesStop.addEventListener("click", () => postAction(profile.id, "likes/stop", likesStop));
+  }
   const usable = authReady(profile) && profile.account_status !== "inactive" && !profile.token_expired_at;
   const likesLocked = !usable || likesBusy(profile);
   likesBtn.disabled = likesLocked;
+  likesStop.disabled = !(likesBusy(profile) || profile.likes_resume);
   likesBtn.title = usable
     ? ""
     : (profile.token_expired_at
@@ -427,6 +437,7 @@ async function addEmails(text) {
   emailsEl.value = "";
   const added = data.added || 0;
   const updated = data.updated || 0;
+  setAddOpen(false);
   banner(`Added ${added}, updated ${updated}.`);
   render(data);
 }
@@ -437,13 +448,53 @@ async function refresh() {
   render(await response.json());
 }
 
+const addPanel = document.querySelector("#add-panel");
+const showAdd = document.querySelector("#show-add");
+const addErrorEl = document.querySelector("#add-error");
+
+function addError(text) {
+  if (!text) {
+    addErrorEl.hidden = true;
+    addErrorEl.textContent = "";
+    return;
+  }
+  addErrorEl.hidden = false;
+  addErrorEl.textContent = text;
+}
+
+function setAddOpen(open) {
+  if (open) {
+    addError("");
+    if (!addPanel.open) addPanel.showModal();
+    emailsEl.focus();
+  } else if (addPanel.open) {
+    addPanel.close();
+  }
+  showAdd.setAttribute("aria-expanded", addPanel.open ? "true" : "false");
+}
+
+showAdd.addEventListener("click", () => setAddOpen(!addPanel.open));
+
+addPanel.addEventListener("close", () => {
+  showAdd.setAttribute("aria-expanded", "false");
+});
+
+addPanel.addEventListener("click", (event) => {
+  const rect = addPanel.getBoundingClientRect();
+  const inside = event.clientX >= rect.left && event.clientX <= rect.right
+    && event.clientY >= rect.top && event.clientY <= rect.bottom;
+  if (!inside) addPanel.close();
+});
+
+document.querySelector("#close-add").addEventListener("click", () => setAddOpen(false));
+
 document.querySelector("#add").addEventListener("click", () => {
-  addEmails(emailsEl.value).catch((error) => banner(error.message));
+  addEmails(emailsEl.value).catch((error) => addError(error.message));
 });
 
 emailsEl.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-    addEmails(emailsEl.value).catch((error) => banner(error.message));
+    addEmails(emailsEl.value).catch((error) => addError(error.message));
   }
 });
 
@@ -458,7 +509,7 @@ document.querySelector("#file").addEventListener("change", async (event) => {
   try {
     await addEmails(await file.text());
   } catch (error) {
-    banner(error.message);
+    addError(error.message);
   }
 });
 

@@ -7,6 +7,7 @@ import traceback
 import requests
 
 from lovescout.api import HOST, expiry_iso, headers, read_saved_token, saved_token_expired_at, token_expiry
+from lovescout.proxy import ProxyUnavailable, proxies_for_phone
 from lovescout.store import store, utc_now
 
 INTERVAL_SEC = 120
@@ -87,13 +88,29 @@ def refresh_profile(profile_id: str) -> None:
         _handle_expired(profile, expiry_iso(auth) or saved_token_expired_at(token_name) or "")
         return
     try:
-        response = requests.get(f"{HOST}/api/matches/counts", headers=headers(auth), timeout=60)
+        proxies = proxies_for_phone(str(profile.get("phone_id") or ""))
+        response = requests.get(
+            f"{HOST}/api/matches/counts",
+            headers=headers(auth),
+            timeout=60,
+            proxies=proxies,
+        )
+    except ProxyUnavailable as exc:
+        store.update(
+            profile_id,
+            match_count_reason=str(exc),
+            match_count_at=utc_now(),
+        )
+        return
     except requests.RequestException:
         store.update(
             profile_id,
             match_count_reason="Could not reach LoveScout. Will retry in 2 minutes.",
             match_count_at=utc_now(),
         )
+        return
+    if response.status_code in (401, 403):
+        _reject_session(profile_id, response.status_code)
         return
     if response.status_code < 200 or response.status_code >= 300:
         _mark_inactive(profile_id, response.status_code)
@@ -120,6 +137,33 @@ def refresh_profile(profile_id: str) -> None:
     )
 
 
+def _reject_session(profile_id: str, status: int) -> None:
+    """Stop using a token LoveScout refused before its expiry."""
+    profile = store.get(profile_id) or {}
+    name = profile.get("token_profile") or profile.get("profile_name") or ""
+    from lovescout.api import clear_cached_token
+
+    clear_cached_token(name)
+    reason = (
+        f"LoveScout rejected the session (HTTP {status}). "
+        "The token had not expired. It will not be sent again."
+    )
+    store.mark_auth_failed(profile_id, reason, resume_chat=False)
+    already = profile.get("account_status") == "inactive" and profile.get("inactive_at")
+    fields = {
+        "account_status": "inactive",
+        "inactive_at": profile.get("inactive_at") if already else utc_now(),
+        "match_count": None,
+        "match_count_reason": reason,
+        "match_count_at": utc_now(),
+    }
+    if profile.get("chat_status") == "running":
+        fields["chat_status"] = "off"
+        fields["chat_reason"] = "Stopped after LoveScout rejected the session."
+        fields["chat_resume"] = False
+    store.update(profile_id, **fields)
+
+
 def _mark_inactive(profile_id: str, status: int) -> None:
     profile = store.get(profile_id) or {}
     already = profile.get("account_status") == "inactive" and profile.get("inactive_at")
@@ -141,7 +185,7 @@ def _schedule_extract(profile_id: str) -> bool:
     profile = store.get(profile_id)
     if profile is None or profile.get("auth_status") in ("queued", "running"):
         return False
-    if _auto_extract_recent(profile.get("auth_auto_at")):
+    if _auto_extract_recent(profile.get("auth_auto_at")) and not profile.get("likes_resume"):
         return False
     store.update(profile_id, auth_auto_at=utc_now())
     from lovescout.runner import runner

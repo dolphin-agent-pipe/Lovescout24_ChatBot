@@ -6,6 +6,7 @@ profile_photos/
 # Secrets
 .env
 .env.*
+proxy/proxies.txt
 
 # Temporary files
 tmp_*

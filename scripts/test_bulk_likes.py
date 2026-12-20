@@ -73,6 +73,7 @@ def search_bucket(item: dict) -> str:
 def fetch_recommended(
     auth: str,
     search_state: dict[str, list[str]],
+    proxies: dict[str, str] | None = None,
 ) -> list[dict]:
     bodies = [
         {},
@@ -86,6 +87,7 @@ def fetch_recommended(
             headers=hdrs(auth),
             json=body,
             timeout=60,
+            proxies=proxies,
         )
         if r.status_code != 200:
             continue
@@ -95,7 +97,7 @@ def fetch_recommended(
     return []
 
 
-def fetch_swiper(auth: str) -> list[dict]:
+def fetch_swiper(auth: str, proxies: dict[str, str] | None = None) -> list[dict]:
     r = requests.post(
         f"{HOST}/api/affinity/search/swiperstack",
         headers=hdrs(auth),
@@ -106,13 +108,47 @@ def fetch_swiper(auth: str) -> list[dict]:
             "stackSearchType": 3,
         },
         timeout=60,
+        proxies=proxies,
     )
     if r.status_code != 200:
         return []
     return r.json().get("items") or []
 
 
-def like_user(auth: str, user_id: str, tracking: str | None) -> tuple[int, dict | None]:
+def dislike_user(
+    auth: str,
+    user_id: str,
+    tracking: str | None,
+    proxies: dict[str, str] | None = None,
+) -> tuple[int, dict | None]:
+    """POST /api/userdislikes. Same body fields as a like."""
+    body: dict = {
+        "recipientUserId": user_id,
+        "featureOrigin": FEATURE_ORIGIN_ONE_PUSH_MOBILE,
+    }
+    if tracking:
+        body["trackingId"] = tracking
+    r = requests.post(
+        f"{HOST}/api/userdislikes",
+        headers=hdrs(auth),
+        json=body,
+        timeout=60,
+        proxies=proxies,
+    )
+    data = None
+    try:
+        data = r.json()
+    except json.JSONDecodeError:
+        pass
+    return r.status_code, data
+
+
+def like_user(
+    auth: str,
+    user_id: str,
+    tracking: str | None,
+    proxies: dict[str, str] | None = None,
+) -> tuple[int, dict | None]:
     body: dict = {
         "recipientUserId": user_id,
         "featureOrigin": FEATURE_ORIGIN_ONE_PUSH_MOBILE,
@@ -124,6 +160,7 @@ def like_user(auth: str, user_id: str, tracking: str | None) -> tuple[int, dict 
         headers=hdrs(auth),
         json=body,
         timeout=60,
+        proxies=proxies,
     )
     data = None
     try:

@@ -19,31 +19,38 @@
   </header>
 
   <main>
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Add profiles</h2>
-        <p>One profile per line. If the MoreLogin name differs, use <code>label, profile name</code>.</p>
-      </div>
-      <textarea id="emails" rows="4" spellcheck="false" placeholder="lovescout24&#10;bench, lovescout24-test-1"></textarea>
-      <div class="row-actions">
-        <button type="button" id="add" class="primary">Add Profiles</button>
-        <button type="button" id="import" class="secondary">Import .txt</button>
-        <input id="file" type="file" accept=".txt,text/plain" hidden>
-        <span class="grow"></span>
-        <button type="button" id="auth-all" class="secondary">Extract all tokens</button>
-      </div>
-      <p id="banner" class="banner" hidden></p>
-    </section>
-
     <section class="list-wrap">
       <div class="list-head">
         <h2>Profiles</h2>
-        <p id="count">0 profiles</p>
+        <div class="list-actions">
+          <p id="count">0 profiles</p>
+          <button type="button" id="show-add" class="secondary" aria-expanded="false" aria-haspopup="dialog">Add profiles</button>
+          <button type="button" id="auth-all" class="secondary">Extract all tokens</button>
+        </div>
       </div>
-      <p id="empty" class="empty">No profiles yet. Add a list above or import a text file.</p>
+      <p id="banner" class="banner" hidden></p>
+      <p id="empty" class="empty">No profiles yet.</p>
       <div id="list"></div>
     </section>
   </main>
+
+  <dialog id="add-panel" class="add-dialog" aria-labelledby="add-title">
+    <div class="add-dialog-body">
+      <div class="panel-head">
+        <h2 id="add-title">Add profiles</h2>
+        <p>One profile per line. If the MoreLogin name differs, use <code>label, profile name</code>.</p>
+      </div>
+      <textarea id="emails" rows="4" spellcheck="false" placeholder="lovescout24&#10;bench, lovescout24-test-1"></textarea>
+      <p id="add-error" class="banner" hidden></p>
+      <div class="row-actions">
+        <button type="button" id="close-add" class="secondary">Cancel</button>
+        <span class="dialog-gap"></span>
+        <button type="button" id="import" class="secondary">Import .txt</button>
+        <button type="button" id="add" class="primary">Add Profiles</button>
+        <input id="file" type="file" accept=".txt,text/plain" hidden>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

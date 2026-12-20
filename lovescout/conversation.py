@@ -230,6 +230,28 @@ _call_times: list[float] = []
 _throttle_lock = threading.Lock()
 
 
+_OPENERS = (
+    "hi 😊 schön dass wir uns hier sehen",
+    "hey, wie geht's dir so?",
+    "hi 😊 was machst du gerade?",
+    "hey, schönes match 😊",
+    "hi, freut mich 😊 wie läuft dein tag?",
+)
+
+
+def first_message(used: list[str] | None = None) -> str:
+    """Short opener for a match that has no conversation yet."""
+    taken = {str(item) for item in (used or [])}
+    choices = []
+    for raw in _OPENERS:
+        text = convert_to_math_sans_serif(raw)
+        if text not in taken:
+            choices.append(text)
+    if not choices:
+        choices = [convert_to_math_sans_serif(raw) for raw in _OPENERS]
+    return random.choice(choices)
+
+
 def next_outbound(message: InboundMessage) -> Outbound | None:
     history = _newest_first(message)
     if not history or history[0].get("direction") == 2:

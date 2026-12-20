@@ -58,7 +58,37 @@ class JobRunner:
             return "Token expired. Extract a new one before sending likes."
         if profile.get("account_status") == "inactive":
             return profile.get("match_count_reason") or "Inactive."
+        from lovescout.likes_job import _should_resume
+
+        target = int(profile.get("likes_target") or 200)
+        if _should_resume(profile, target):
+            store.update(profile_id, likes_resume=True)
         return self._enqueue("likes", profile_id)
+
+    def stop_likes(self, profile_id: str) -> str | None:
+        profile = store.get(profile_id)
+        if profile is None:
+            return "Account not found."
+        status = profile.get("likes_status")
+        pending = bool(profile.get("likes_resume"))
+        if status not in ("queued", "running") and not pending:
+            return "Likes are not running."
+        sent = int(profile.get("likes_sent") or 0)
+        if status in ("queued", "running"):
+            store.update(
+                profile_id,
+                likes_status="off",
+                likes_resume=False,
+                likes_reason="Stopping…",
+            )
+        else:
+            store.update(
+                profile_id,
+                likes_status="off",
+                likes_resume=False,
+                likes_reason=f"Stopped after {sent} likes.",
+            )
+        return None
 
     def enqueue_all_auth(self) -> int:
         queued = 0
@@ -152,6 +182,9 @@ class JobRunner:
         run_auth(profile_id, progress)
 
     def _run_likes(self, profile_id: str, email: str) -> None:
+        current = store.get(profile_id)
+        if current is None or current.get("likes_status") == "off":
+            return
         store.update(profile_id, likes_status="running", likes_reason="Starting…")
 
         def progress(message: str) -> None:

@@ -64,6 +64,9 @@ class AppHandler(BaseHTTPRequestHandler):
         if action == "likes":
             self._job(runner.enqueue_likes(profile_id))
             return
+        if action == "likes/stop":
+            self._job(runner.stop_likes(profile_id))
+            return
         if action == "chat/start":
             self._job(runner.start_chat(profile_id))
             return
@@ -211,7 +214,7 @@ def _profile_action(path: str) -> tuple[str | None, str | None]:
     if not ID_RE.match(profile_id):
         return None, None
     action = "/".join(parts[3:])
-    if action not in {"auth", "likes", "chat/start", "chat/stop"}:
+    if action not in {"auth", "likes", "likes/stop", "chat/start", "chat/stop"}:
         return None, None
     return profile_id, action
 

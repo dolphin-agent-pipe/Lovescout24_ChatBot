@@ -45,12 +45,26 @@ def run_auth(profile_id: str, progress: Progress) -> None:
 
     profile_name = phone["envName"]
     phone_id = phone["id"]
+    previous_phone = str(profile.get("phone_id") or "")
     store.update(
         profile_id,
         profile_name=profile_name,
         phone_id=phone_id,
         token_profile=profile_name,
     )
+    progress(f"Cloud phone {profile_name}. Checking the proxy…")
+    try:
+        from lovescout.proxy import ProxyUnavailable, ensure_phone_proxy
+
+        if ensure_phone_proxy(phone_id):
+            progress("Cloud phone proxy was already used. Set a new one.")
+    except ProxyUnavailable as exc:
+        _fail(profile_id, str(exc))
+        return
+    except Exception:
+        _fail(profile_id, "Could not update the cloud phone proxy.")
+        return
+
     progress(f"Cloud phone {profile_name}. Checking power…")
 
     try:
@@ -111,16 +125,29 @@ def run_auth(profile_id: str, progress: Progress) -> None:
 
     progress("Checking the token with LoveScout…")
     try:
-        status = _verify(token)
-    except requests.RequestException:
-        _fail(profile_id, "Could not reach LoveScout to check the token. Try again. The phone was left on.")
-        return
+        status = _verify(token, phone_id)
+    except Exception as exc:
+        from lovescout.proxy import ProxyUnavailable
+
+        if isinstance(exc, ProxyUnavailable):
+            _fail(profile_id, str(exc) + " The phone was left on.")
+            return
+        if isinstance(exc, requests.RequestException):
+            _fail(profile_id, "Could not reach LoveScout to check the token. Try again. The phone was left on.")
+            return
+        raise
 
     if status != 200:
         _fail(profile_id, _reject_reason(status), clear_cache=True)
         return
 
     token_cache_path(profile_name).write_text(token, encoding="utf-8")
+    try:
+        from lovescout.proxy import mark_proxy_used
+
+        mark_proxy_used(phone_id)
+    except Exception:
+        pass
     off_note = ""
     try:
         progress("Token saved. Powering the phone off…")
@@ -139,6 +166,13 @@ def run_auth(profile_id: str, progress: Progress) -> None:
         phone_id=phone_id,
         token_profile=profile_name,
     )
+    if previous_phone and previous_phone != str(phone_id):
+        store.update(
+            profile_id,
+            chat_resume=False,
+            chat_status="off",
+            chat_reason="Phone changed. Start chat again.",
+        )
     progress("Loading the match count…")
     try:
         from lovescout.matches_job import refresh_profile
@@ -147,9 +181,18 @@ def run_auth(profile_id: str, progress: Progress) -> None:
     except Exception:
         pass
     store.resume_chat_after_token(profile_id)
+    current = store.get(profile_id) or {}
+    target = int(current.get("likes_target") or 200)
+    sent = int(current.get("likes_sent") or 0)
+    if current.get("likes_resume") and sent < target:
+        from lovescout.runner import runner
+
+        runner.enqueue_likes(profile_id)
 
 
-def _verify(token: str) -> int:
+def _verify(token: str, phone_id: str) -> int:
+    from lovescout.proxy import proxies_for_phone
+
     response = requests.post(
         "https://g3.match.com/api/v3/search/recommended",
         headers={
@@ -162,6 +205,7 @@ def _verify(token: str) -> int:
         },
         json={},
         timeout=60,
+        proxies=proxies_for_phone(phone_id),
     )
     return response.status_code
 

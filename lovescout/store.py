@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -49,6 +50,7 @@ def new_profile(email: str, profile_name: str) -> dict[str, Any]:
         "account_status": "",
         "inactive_at": None,
         "token_expired_at": None,
+        "likes_resume": False,
         "auth_auto_at": None,
     }
 
@@ -77,6 +79,7 @@ class Store:
                 profile.setdefault("account_status", "")
                 profile.setdefault("inactive_at", None)
                 profile.setdefault("token_expired_at", None)
+                profile.setdefault("likes_resume", False)
                 profile.setdefault("auth_auto_at", None)
                 profile.setdefault("chat_resume", False)
             self._save()
@@ -87,8 +90,10 @@ class Store:
                 profile["auth_status"] = "idle"
                 profile["auth_reason"] = "Stopped when the app closed. Extract again."
             if profile.get("likes_status") in ("running", "queued"):
-                profile["likes_status"] = "failed"
-                profile["likes_reason"] = "Stopped when the app closed."
+                sent = int(profile.get("likes_sent") or 0)
+                profile["likes_status"] = "off"
+                profile["likes_reason"] = f"Stopped when the app closed after {sent} likes."
+                profile["likes_resume"] = False
             if profile.get("chat_status") == "running":
                 profile["chat_status"] = "off"
                 profile["chat_reason"] = "Stopped when the app closed. Start chat again."
@@ -98,7 +103,16 @@ class Store:
         payload = json.dumps(self._data, indent=2, ensure_ascii=False)
         tmp = STORE_PATH.with_suffix(".tmp")
         tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(STORE_PATH)
+        last_error: PermissionError | None = None
+        for attempt in range(8):
+            try:
+                tmp.replace(STORE_PATH)
+                return
+            except PermissionError as exc:
+                last_error = exc
+                time.sleep(0.15 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
 
     def public_profiles(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -239,6 +253,7 @@ class Store:
         reason: str,
         *,
         fail_likes: bool = False,
+        resume_chat: bool = False,
     ) -> None:
         with self._lock:
             profile = self._find(profile_id)
@@ -253,8 +268,12 @@ class Store:
                 profile["likes_reason"] = reason
             if profile.get("chat_status") == "running":
                 profile["chat_status"] = "off"
-                profile["chat_reason"] = "Paused while the token updates."
-                profile["chat_resume"] = True
+                if resume_chat:
+                    profile["chat_reason"] = "Paused while the token updates."
+                    profile["chat_resume"] = True
+                else:
+                    profile["chat_reason"] = "Stopped after LoveScout rejected the session."
+                    profile["chat_resume"] = False
             self._save()
 
     def resume_chat_after_token(self, profile_id: str) -> None:

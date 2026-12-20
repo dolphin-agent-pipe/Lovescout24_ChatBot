@@ -156,8 +156,6 @@ textarea:focus, input:focus {
 
 .row-actions { margin-top: 12px; }
 
-.grow { flex: 1; }
-
 button {
   border: 1px solid transparent;
   border-radius: 8px;
@@ -208,9 +206,38 @@ button:disabled {
 .list-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 10px;
 }
+
+.list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.add-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(640px, calc(100vh - 48px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 64px rgba(17, 24, 39, 0.22);
+}
+
+.add-dialog::backdrop {
+  background: rgba(17, 24, 39, 0.48);
+}
+
+.add-dialog-body { padding: 16px 16px 14px; }
+
+.dialog-gap { flex: 1; }
 
 #count { color: var(--muted); font-size: 0.88rem; }
 
@@ -373,5 +400,4 @@ input.likes-input {
   .remove { grid-column: 1 / -1; justify-self: start; }
   .parts { grid-template-columns: 1fr; }
   .part + .part { border-left: 0; border-top: 1px solid var(--line); }
-  .grow { display: none; }
 }

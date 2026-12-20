@@ -34,6 +34,13 @@ class Outbound:
     cta: bool = False
 
 
+def first_message(used: list[str] | None = None) -> str:
+    """Return the first text for a match with no conversation yet."""
+    from lovescout.conversation import first_message as _first_message
+
+    return _first_message(used)
+
+
 def generate_reply(message: InboundMessage) -> Outbound | None:
     """Return the reply texts, or None to skip.
 

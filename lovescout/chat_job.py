@@ -1,4 +1,4 @@
-"""Watch inboxes and reply after a new incoming message."""
+"""Watch inboxes, open matches with no conversation, and reply after a new message."""
 from __future__ import annotations
 
 import importlib
@@ -21,10 +21,13 @@ from lovescout.api import (
     token_subject,
 )
 from lovescout.blacklist import add as add_to_blacklist
+from lovescout.proxy import ProxyUnavailable, proxies_for_phone
 from lovescout.history import append_sent, remember
 from lovescout.store import store, utc_now
 
 POLL_SECONDS = 20
+MESSAGE_DELAY_MIN = 8.0
+MESSAGE_DELAY_MAX = 15.0
 
 
 def chat_loop(stop: threading.Event) -> None:
@@ -58,7 +61,12 @@ def _poll_profile(profile_id: str) -> None:
         return
 
     try:
-        conversations = list_conversations(auth)
+        proxies = proxies_for_phone(str(profile.get("phone_id") or ""))
+        conversations = list_conversations(auth, proxies)
+    except ProxyUnavailable as exc:
+        if _still_on(profile_id):
+            store.update(profile_id, chat_reason=str(exc), chat_at=utc_now())
+        return
     except SessionExpired as exc:
         _expire(profile_id, str(exc))
         return
@@ -132,6 +140,19 @@ def _poll_profile(profile_id: str) -> None:
             state["snapshot"].pop(uid, None)
 
     store.save_chat_state(profile_id, state)
+    if _still_on(profile_id):
+        current = store.get(profile_id) or {}
+        reason = current.get("chat_reason") or ""
+        if (
+            reason == "Replying where the other person wrote last."
+            or reason.startswith("Writing first to ")
+            or reason.startswith("Wrote first to ")
+        ):
+            store.update(
+                profile_id,
+                chat_reason="Watching for new messages.",
+                chat_at=utc_now(),
+            )
 
 
 def _consider(profile: dict, auth: str, self_id: str, item: dict, state: dict, reply_mod) -> bool:
@@ -141,9 +162,13 @@ def _consider(profile: dict, auth: str, self_id: str, item: dict, state: dict, r
     handle = str(item.get("handle") or user_id)
     try:
         auth = _require_auth(profile)
-        messages = fetch_thread(auth, user_id)
+        messages = fetch_thread(auth, user_id, proxies_for_phone(str(profile.get("phone_id") or "")))
     except SessionExpired:
         raise
+    except ProxyUnavailable as exc:
+        if _still_on(profile_id):
+            store.update(profile_id, chat_reason=str(exc), chat_at=utc_now())
+        return False
     except requests.RequestException:
         if _still_on(profile_id):
             store.update(profile_id, chat_reason=f"Could not read the chat with {handle}. Will retry.")
@@ -151,8 +176,9 @@ def _consider(profile: dict, auth: str, self_id: str, item: dict, state: dict, r
 
     latest = _newest(messages)
     if latest is None:
-        state.setdefault("unanswered", {}).pop(user_id, None)
-        return True
+        if item.get("hasSentOrReceivedMessage"):
+            return False
+        return _open_match(profile, auth, item, state, reply_mod)
     if _is_ours(latest, self_id, state, user_id):
         state.setdefault("unanswered", {}).pop(user_id, None)
         return True
@@ -221,9 +247,13 @@ def _consider(profile: dict, auth: str, self_id: str, item: dict, state: dict, r
             return False
         try:
             auth = _require_auth(profile)
-            send_message(auth, user_id, reply_text)
+            send_message(auth, user_id, reply_text, proxies_for_phone(str(profile.get("phone_id") or "")))
         except SessionExpired:
             raise
+        except ProxyUnavailable as exc:
+            if _still_on(profile_id):
+                store.update(profile_id, chat_reason=str(exc), chat_at=utc_now())
+            return False
         except requests.RequestException:
             if _still_on(profile_id):
                 store.update(profile_id, chat_reason=f"Could not send a reply to {handle}. Will retry.", chat_at=utc_now())
@@ -248,7 +278,83 @@ def _consider(profile: dict, auth: str, self_id: str, item: dict, state: dict, r
                 chat_reason=reason,
                 chat_at=utc_now(),
             )
+        if not cta and not _sleep_while_on(profile_id, random.uniform(MESSAGE_DELAY_MIN, MESSAGE_DELAY_MAX)):
+            return False
     state.setdefault("unanswered", {}).pop(user_id, None)
+    return True
+
+
+def _open_match(profile: dict, auth: str, item: dict, state: dict, reply_mod) -> bool:
+    """Send the first message when a match has no conversation yet."""
+    profile_id = profile["id"]
+    user_id = str(item.get("userId") or "")
+    handle = str(item.get("handle") or user_id)
+    if not _needs_opener(item):
+        state.setdefault("unanswered", {}).pop(user_id, None)
+        return True
+    opened = state.setdefault("opened", {})
+    if user_id in opened:
+        return True
+    maker = getattr(reply_mod, "first_message", None)
+    if not callable(maker):
+        return True
+    text = str(maker(list(state.get("openers_used") or [])) or "").strip()
+    if not text or len(text) > 2000:
+        if _still_on(profile_id):
+            store.update(
+                profile_id,
+                chat_reason=f"Could not write a first message to {handle}. Will retry.",
+                chat_at=utc_now(),
+            )
+        return False
+    if not _still_on(profile_id):
+        return False
+    store.update(profile_id, chat_reason=f"Writing first to {handle}.", chat_at=utc_now())
+    delay = _reply_delay(text, first=True, cta=False)
+    if not _sleep_while_on(profile_id, delay):
+        return False
+    listed = add_to_blacklist(user_id, profile.get("email") or profile.get("profile_name") or "")
+    try:
+        auth = _require_auth(profile)
+        send_message(auth, user_id, text, proxies_for_phone(str(profile.get("phone_id") or "")))
+    except SessionExpired:
+        raise
+    except ProxyUnavailable as exc:
+        if _still_on(profile_id):
+            store.update(profile_id, chat_reason=str(exc), chat_at=utc_now())
+        return False
+    except requests.RequestException:
+        if _still_on(profile_id):
+            store.update(profile_id, chat_reason=f"Could not write first to {handle}. Will retry.", chat_at=utc_now())
+        return False
+    except RuntimeError as exc:
+        if _still_on(profile_id):
+            store.update(
+                profile_id,
+                chat_reason=f"LoveScout refused the first message to {handle}: {_short(exc)}",
+                chat_at=utc_now(),
+            )
+        return False
+    opened[user_id] = text
+    used = state.setdefault("openers_used", [])
+    if text not in used:
+        used.append(text)
+    append_sent(profile_id, user_id, handle, text, utc_now())
+    store.save_chat_state(profile_id, state)
+    if _still_on(profile_id):
+        current = store.get(profile_id) or profile
+        reason = f"Wrote first to {handle}."
+        if not listed:
+            reason = f"Wrote first to {handle}. Could not update the shared blacklist."
+        store.update(
+            profile_id,
+            chat_replies=int(current.get("chat_replies") or 0) + 1,
+            chat_last_reply=text[:120],
+            chat_reason=reason,
+            chat_at=utc_now(),
+        )
+    if not _sleep_while_on(profile_id, random.uniform(MESSAGE_DELAY_MIN, MESSAGE_DELAY_MAX)):
+        return False
     return True
 
 
@@ -268,7 +374,8 @@ def _reply_delay(text: str, *, first: bool, cta: bool) -> float:
         return random.uniform(20, 40)
     if cta:
         return random.uniform(8, 15)
-    return min(12.0, random.uniform(1.5, 3.5) + len(text) * random.uniform(0.05, 0.10))
+    typing = min(12.0, random.uniform(1.5, 3.5) + len(text) * random.uniform(0.05, 0.10))
+    return typing + random.uniform(MESSAGE_DELAY_MIN, MESSAGE_DELAY_MAX)
 
 
 def _sleep_while_on(profile_id: str, seconds: float) -> bool:
@@ -282,7 +389,7 @@ def _sleep_while_on(profile_id: str, seconds: float) -> bool:
         time.sleep(min(0.5, remaining))
 
 
-def list_conversations(auth: str) -> list[dict]:
+def list_conversations(auth: str, proxies: dict[str, str]) -> list[dict]:
     plans = [
         (
             14,
@@ -313,20 +420,52 @@ def list_conversations(auth: str) -> list[dict]:
         ),
     ]
     last_error = ""
-    for match_type, params in plans:
-        items, error = _pages(auth, params)
+    messaged: list[dict] = []
+    for match_type, params in plans[:2]:
+        items, error = _pages(auth, params, proxies)
         if error:
             last_error = error
             continue
         usable = [item for item in items if _usable(item, match_type)]
         if usable:
-            return usable
-    if last_error:
+            messaged = usable
+            break
+
+    match_items, match_error = _pages(auth, plans[2][1], proxies)
+    if match_error:
+        if messaged:
+            return messaged
+        raise RuntimeError(match_error or last_error or "Inbox request failed.")
+
+    merged: dict[str, dict] = {}
+    for item in messaged:
+        user_id = str(item.get("userId") or "")
+        if user_id:
+            merged[user_id] = item
+    for item in match_items:
+        user_id = str(item.get("userId") or "")
+        if not user_id or user_id in merged:
+            continue
+        if _needs_opener(item) or _usable(item, 2):
+            merged[user_id] = item
+    if not merged and last_error and not match_items:
         raise RuntimeError(last_error)
-    return []
+    return list(merged.values())
 
 
-def _pages(auth: str, params: dict) -> tuple[list[dict], str]:
+def _needs_opener(item: dict) -> bool:
+    if not item.get("userId"):
+        return False
+    if item.get("isMatchHidden"):
+        return False
+    if item.get("isMatchActive") is False:
+        return False
+    if item.get("canSendMessage") is False:
+        return False
+    return not bool(item.get("hasSentOrReceivedMessage"))
+
+
+def _pages(auth: str, params: dict, proxies: dict[str, str]) -> tuple[list[dict], str]:
     items: list[dict] = []
     for page in range(4):
         query = {"pageIndex": page, "pageSize": 50, **params}
@@ -335,6 +474,7 @@ def _pages(auth: str, params: dict) -> tuple[list[dict], str]:
             headers=headers(auth),
             params=query,
             timeout=60,
+            proxies=proxies,
         )
         check_status(response)
         if response.status_code != 200:
@@ -349,12 +489,13 @@ def _pages(auth: str, params: dict) -> tuple[list[dict], str]:
     return items, ""
 
 
-def fetch_thread(auth: str, user_id: str) -> list[dict]:
+def fetch_thread(auth: str, user_id: str, proxies: dict[str, str]) -> list[dict]:
     response = requests.get(
         f"{HOST}/api/messages",
         headers=headers(auth),
         params={"UserId": user_id, "PageIndex": 0, "PageSize": 30},
         timeout=60,
+        proxies=proxies,
     )
     check_status(response)
     if response.status_code != 200:
@@ -368,7 +509,7 @@ def fetch_thread(auth: str, user_id: str) -> list[dict]:
     return []
 
 
-def send_message(auth: str, recipient: str, text: str) -> None:
+def send_message(auth: str, recipient: str, text: str, proxies: dict[str, str]) -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     body = {
         "recipientUserId": recipient,
@@ -377,12 +518,16 @@ def send_message(auth: str, recipient: str, text: str) -> None:
         "useFreeMessage": False,
         "senderClientEventTime": stamp,
     }
-    response = requests.post(f"{HOST}/api/messages", headers=headers(auth), json=body, timeout=60)
+    response = requests.post(
+        f"{HOST}/api/messages", headers=headers(auth), json=body, timeout=60, proxies=proxies
+    )
     check_status(response)
     if response.status_code == 200:
         return
     body["useFreeMessage"] = True
-    response = requests.post(f"{HOST}/api/messages", headers=headers(auth), json=body, timeout=60)
+    response = requests.post(
+        f"{HOST}/api/messages", headers=headers(auth), json=body, timeout=60, proxies=proxies
+    )
     check_status(response)
     if response.status_code != 200:
         detail = ""
@@ -489,7 +634,9 @@ def _expire(profile_id: str, reason: str) -> None:
     name = profile.get("token_profile") or profile.get("profile_name") or ""
     expired_at = saved_token_expired_at(name)
     clear_cached_token(name)
-    store.mark_auth_failed(profile_id, reason)
+    # Only a token that ran out of time should resume chat after the next extract.
+    # A 401 while the token is still valid is a rejected session.
+    store.mark_auth_failed(profile_id, reason, resume_chat=bool(expired_at))
     if expired_at:
         store.update(profile_id, token_expired_at=expired_at)
         from lovescout.matches_job import _schedule_extract
@@ -498,8 +645,10 @@ def _expire(profile_id: str, reason: str) -> None:
 
 
 def _load_reply():
+    import lovescout.conversation as conversation_mod
     import lovescout.reply as reply_mod
 
+    importlib.reload(conversation_mod)
     return importlib.reload(reply_mod)
 
 
