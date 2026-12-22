@@ -50,6 +50,7 @@ def new_profile(email: str, profile_name: str) -> dict[str, Any]:
         "account_status": "",
         "inactive_at": None,
         "token_expired_at": None,
+        "token_refresh_at": None,
         "likes_resume": False,
         "auth_auto_at": None,
     }
@@ -79,6 +80,7 @@ class Store:
                 profile.setdefault("account_status", "")
                 profile.setdefault("inactive_at", None)
                 profile.setdefault("token_expired_at", None)
+                profile.setdefault("token_refresh_at", None)
                 profile.setdefault("likes_resume", False)
                 profile.setdefault("auth_auto_at", None)
                 profile.setdefault("chat_resume", False)
@@ -282,7 +284,7 @@ class Store:
             profile = self._find(profile_id)
             if profile is None or not profile.get("chat_resume"):
                 return
-            if profile.get("auth_status") != "ok" or profile.get("account_status") == "inactive":
+            if profile.get("auth_status") != "ok" or profile.get("account_status") in ("inactive", "blocked"):
                 return
             profile["chat_resume"] = False
             profile["chat_status"] = "running"

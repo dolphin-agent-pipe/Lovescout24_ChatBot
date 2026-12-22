@@ -1,8 +1,8 @@
 """One blacklist shared by every profile.
 
-Likes must not be sent to an id on this list. A person is added when a
-message to them starts. Membership is read from the shared database, with
-a small local copy of ids this app has added.
+Likes must not be sent to an id on this list; they get a dislike instead.
+A person is added when a message to them starts. Membership is read from
+the shared database, with a small local copy of ids this app has added.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from lovescout.paths import DATA, ROOT
 TABLES = ("lovoo_blacklist", "lovoo_blacklist_direkt")
 _LOCAL = DATA / "blacklist.json"
 _lock = threading.RLock()
-_conn = None
+_local = threading.local()
+_known: set[str] = set()
 
 
 class BlacklistUnavailable(RuntimeError):
@@ -27,12 +28,16 @@ def contains(user_id: str) -> bool:
     uid = str(user_id or "").strip()
     if not uid:
         return False
-    if uid in _read_local():
+    if uid in _read_local() or uid in _known:
         return True
     hits = [_exists(table, uid) for table in _tables()]
     if any(hit is None for hit in hits):
         raise BlacklistUnavailable("Could not read the blacklist.")
-    return any(hits)
+    listed = any(hits)
+    if listed:
+        with _lock:
+            _known.add(uid)
+    return listed
 
 
 def add(user_id: str, added_by: str = "") -> bool:
@@ -45,6 +50,7 @@ def add(user_id: str, added_by: str = "") -> bool:
         if _insert(table, uid, added_by):
             remote_ok = True
     with _lock:
+        _known.add(uid)
         local = _read_local()
         local.add(uid)
         _write_local(local)
@@ -101,20 +107,27 @@ def _connect():
 
 
 def _connection():
-    global _conn
-    with _lock:
-        if _conn is not None:
-            try:
-                _conn.ping(reconnect=True)
-                return _conn
-            except Exception:
-                try:
-                    _conn.close()
-                except Exception:
-                    pass
-                _conn = None
-        _conn = _connect()
-        return _conn
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        try:
+            conn.ping(reconnect=True)
+            return conn
+        except Exception:
+            _close_thread_conn()
+    conn = _connect()
+    _local.conn = conn
+    return conn
+
+
+def _close_thread_conn() -> None:
+    conn = getattr(_local, "conn", None)
+    _local.conn = None
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except Exception:
+        pass
 
 
 def _exists(table: str, user_id: str) -> bool | None:
@@ -128,8 +141,7 @@ def _exists(table: str, user_id: str) -> bool | None:
             cur.execute(f"SELECT 1 FROM {table} WHERE user_id = %s LIMIT 1", (user_id,))
             return cur.fetchone() is not None
     except Exception:
-        global _conn
-        _conn = None
+        _close_thread_conn()
         return None
 
 
@@ -147,8 +159,7 @@ def _insert(table: str, user_id: str, added_by: str) -> bool:
             )
         return True
     except Exception:
-        global _conn
-        _conn = None
+        _close_thread_conn()
         return False
 
 

@@ -633,15 +633,14 @@ def _expire(profile_id: str, reason: str) -> None:
     profile = store.get(profile_id) or {}
     name = profile.get("token_profile") or profile.get("profile_name") or ""
     expired_at = saved_token_expired_at(name)
-    clear_cached_token(name)
-    # Only a token that ran out of time should resume chat after the next extract.
-    # A 401 while the token is still valid is a rejected session.
-    store.mark_auth_failed(profile_id, reason, resume_chat=bool(expired_at))
     if expired_at:
-        store.update(profile_id, token_expired_at=expired_at)
-        from lovescout.matches_job import _schedule_extract
+        from lovescout.matches_job import pause_for_refresh
 
-        _schedule_extract(profile_id)
+        pause_for_refresh(profile_id, expired_at)
+        return
+    clear_cached_token(name)
+    # A 401 while the token is still valid is a rejected session.
+    store.mark_auth_failed(profile_id, reason, resume_chat=False)
 
 
 def _load_reply():

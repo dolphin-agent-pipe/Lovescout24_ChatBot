@@ -75,11 +75,15 @@ def fetch_recommended(
     search_state: dict[str, list[str]],
     proxies: dict[str, str] | None = None,
 ) -> list[dict]:
-    bodies = [
-        {},
-        {"distanceUnit": 1, "filters": [5], "unratedUsersSearchState": search_state or None},
-        {"unratedUsersSearchState": search_state or None},
-    ]
+    # Ask for the next page first. An empty body returns the same unrated
+    # stack, which is why blacklist skips never moved on to new people.
+    bodies: list[dict] = []
+    if search_state:
+        bodies.append({"distanceUnit": 1, "filters": [5], "unratedUsersSearchState": search_state})
+        bodies.append({"unratedUsersSearchState": search_state})
+    bodies.append({})
+    if not search_state:
+        bodies.append({"distanceUnit": 1, "filters": [5]})
     for body in bodies:
         body = {k: v for k, v in body.items() if v}
         r = requests.post(

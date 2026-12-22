@@ -20,8 +20,7 @@ from morelogin_openapi import api_headers, ensure_phone_ready, power_off
 Progress = Callable[[str], None]
 
 NOT_SIGNED_IN = (
-    "Not signed in. Open LoveScout on this cloud phone and log in, then extract again. "
-    "The phone was left on."
+    "Blocked. Not signed in. Log in on this cloud phone, then get the token."
 )
 
 
@@ -106,21 +105,36 @@ def run_auth(profile_id: str, progress: Progress) -> None:
         return
 
     if not token:
-        _fail(profile_id, NOT_SIGNED_IN, clear_cache=True)
+        _fail(profile_id, NOT_SIGNED_IN + _close_phone(phone_id), clear_cache=True)
+        store.update(
+            profile_id,
+            account_status="blocked",
+            inactive_at=utc_now(),
+            chat_resume=False,
+        )
         return
 
     from lovescout.api import token_expiry
     import time
 
     exp = token_expiry(token)
-    if exp is not None and exp <= time.time() + 30:
+    from lovescout.api import STOP_MARGIN_SEC
+
+    if exp is not None and exp <= time.time() + STOP_MARGIN_SEC:
         when = expiry_iso(token) or "unknown time"
         _fail(
             profile_id,
-            f"The token on the phone expired at {when}. Log in again. It was not sent to LoveScout.",
+            f"Blocked. The token on the phone expired at {when}. Log in again. It was not sent to LoveScout."
+            + _close_phone(phone_id),
             clear_cache=True,
         )
-        store.update(profile_id, token_expired_at=expiry_iso(token))
+        store.update(
+            profile_id,
+            token_expired_at=expiry_iso(token),
+            account_status="blocked",
+            inactive_at=utc_now(),
+            token_refresh_at=None,
+        )
         return
 
     progress("Checking the token with LoveScout…")
@@ -138,7 +152,18 @@ def run_auth(profile_id: str, progress: Progress) -> None:
         raise
 
     if status != 200:
-        _fail(profile_id, _reject_reason(status), clear_cache=True)
+        reason = _reject_reason(status)
+        if status == 401:
+            reason += _close_phone(phone_id)
+            _fail(profile_id, reason, clear_cache=True)
+            store.update(
+                profile_id,
+                account_status="blocked",
+                inactive_at=utc_now(),
+                chat_resume=False,
+            )
+            return
+        _fail(profile_id, reason, clear_cache=True)
         return
 
     token_cache_path(profile_name).write_text(token, encoding="utf-8")
@@ -162,6 +187,9 @@ def run_auth(profile_id: str, progress: Progress) -> None:
         auth_at=utc_now(),
         auth_expires_at=expiry_iso(token),
         token_expired_at=None,
+        token_refresh_at=None,
+        account_status="active",
+        inactive_at=None,
         profile_name=profile_name,
         phone_id=phone_id,
         token_profile=profile_name,
@@ -213,12 +241,23 @@ def _verify(token: str, phone_id: str) -> int:
 def _reject_reason(status: int) -> str:
     if status == 401:
         return (
-            "Not signed in. LoveScout rejected the session. "
-            "Log in on the cloud phone and extract again. The phone was left on."
+            "Blocked. LoveScout rejected the session. "
+            "Log in on the cloud phone, then get the token."
         )
     if status == 426:
         return "LoveScout requires an app update before this session can be used. The phone was left on."
     return f"LoveScout rejected the session (HTTP {status}). The phone was left on."
+
+
+def _close_phone(phone_id: str) -> str:
+    if not phone_id:
+        return " The cloud phone could not be turned off."
+    try:
+        base, headers = api_headers()
+        power_off(base, headers, phone_id)
+        return " The cloud phone was turned off."
+    except Exception:
+        return " Turn the cloud phone off in MoreLogin."
 
 
 def _fail(profile_id: str, reason: str, *, clear_cache: bool = False) -> None:

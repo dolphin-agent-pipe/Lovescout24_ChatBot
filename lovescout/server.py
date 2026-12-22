@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from lovescout.accounts import AccountListError, parse_accounts
+from lovescout.history import conversation_count, finished_count
 from lovescout.runner import runner
 from lovescout.store import store
 
@@ -20,7 +21,15 @@ MAX_LIKES = 2000
 
 
 def state_payload() -> dict:
-    return {"profiles": store.public_profiles(), "activity": runner.activity()}
+    profiles = store.public_profiles()
+    for profile in profiles:
+        profile_id = str(profile.get("id") or "")
+        profile["finished_count"] = finished_count(profile_id)
+        saved = conversation_count(profile_id)
+        live = profile.get("match_count")
+        live_count = int(live) if isinstance(live, int) else 0
+        profile["match_total"] = max(saved, live_count)
+    return {"profiles": profiles, "activity": runner.activity()}
 
 
 class AppHandler(BaseHTTPRequestHandler):

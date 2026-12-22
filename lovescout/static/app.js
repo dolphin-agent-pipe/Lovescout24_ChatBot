@@ -82,9 +82,9 @@ async function send(url, options) {
 
 function accountState(profile) {
   const expiredAt = profile.token_expired_at || "";
-  const refreshing = expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running");
-  if (refreshing) return { key: "run", label: "Updating" };
-  if (expiredAt) return { key: "bad", label: "Expired" };
+  const refreshing = Boolean(profile.token_refresh_at) || (expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running"));
+  if (refreshing) return { key: "run", label: "Refreshing" };
+  if (expiredAt || profile.account_status === "blocked") return { key: "bad", label: "Blocked" };
   if (profile.account_status === "inactive") return { key: "bad", label: "Inactive" };
   if (profile.auth_status === "ok") return { key: "ok", label: "Active" };
   if (profile.auth_status === "failed") return { key: "bad", label: "Failed" };
@@ -135,18 +135,13 @@ function buildCard(profile) {
   remove.className = "danger remove";
   remove.textContent = "Remove";
   remove.addEventListener("click", () => removeAccount(profile.id, remove));
-  const match = document.createElement("div");
-  match.className = "match-count";
-  const number = document.createElement("span");
-  number.className = "match-number";
-  number.textContent = "—";
-  const label = document.createElement("span");
-  label.className = "match-label";
-  label.textContent = "Matches";
-  const updated = document.createElement("p");
-  updated.className = "when match-when";
-  match.append(number, label, updated);
-  head.append(titleWrap, match, remove);
+  const stats = document.createElement("div");
+  stats.className = "card-stats";
+  stats.append(
+    statBlock("match-number", "Total matches", "match-when"),
+    statBlock("finished-number", "Finished", "finished-when"),
+  );
+  head.append(titleWrap, stats, remove);
 
   const tools = document.createElement("div");
   tools.className = "card-tools";
@@ -218,7 +213,7 @@ function likesPart(id) {
   actions.append(input, button, stop);
   const hint = document.createElement("p");
   hint.className = "hint";
-  hint.textContent = "Skips people already on the blacklist.";
+  hint.textContent = "Dislikes people already on the blacklist.";
   section.append(top, reasonEl(), timeEl("likes-when"), hint, actions);
   return section;
 }
@@ -253,6 +248,21 @@ function chatPart(id) {
   return section;
 }
 
+function statBlock(numberClass, labelText, whenClass) {
+  const block = document.createElement("div");
+  block.className = "match-count";
+  const number = document.createElement("span");
+  number.className = numberClass;
+  number.textContent = "—";
+  const label = document.createElement("span");
+  label.className = "match-label";
+  label.textContent = labelText;
+  const updated = document.createElement("p");
+  updated.className = `when ${whenClass}`;
+  block.append(number, label, updated);
+  return block;
+}
+
 function timeEl(className) {
   const el = document.createElement("p");
   el.className = `when ${className}`;
@@ -272,13 +282,21 @@ function updateCard(card, profile) {
 
   const matchNumber = card.querySelector(".match-number");
   const matchWhen = card.querySelector(".match-when");
+  const finishedNumber = card.querySelector(".finished-number");
+  const finishedWhen = card.querySelector(".finished-when");
+  const finished = Number(profile.finished_count);
+  finishedNumber.textContent = Number.isFinite(finished) ? String(finished) : "0";
+  finishedWhen.textContent = "Led to fastverliebt.de";
   const expiredAt = profile.token_expired_at || "";
-  const inactive = profile.account_status === "inactive";
-  matchNumber.textContent = profile.match_count == null ? "—" : String(profile.match_count);
-  if (expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running")) {
+  const inactive = profile.account_status === "inactive" || profile.account_status === "blocked";
+  const total = profile.match_total == null ? profile.match_count : profile.match_total;
+  matchNumber.textContent = total == null ? "—" : String(total);
+  if (profile.token_refresh_at) {
+    matchWhen.textContent = "Waiting to refresh the token";
+  } else if (expiredAt && (profile.auth_status === "queued" || profile.auth_status === "running")) {
     matchWhen.textContent = "Refreshing the token";
   } else if (expiredAt) {
-    matchWhen.textContent = `Expired ${when(expiredAt)}`;
+    matchWhen.textContent = `Blocked ${when(expiredAt)}`;
   } else if (inactive) {
     const since = when(profile.inactive_at);
     matchWhen.textContent = since
@@ -330,14 +348,14 @@ function updateCard(card, profile) {
     likesStop.dataset.bound = "1";
     likesStop.addEventListener("click", () => postAction(profile.id, "likes/stop", likesStop));
   }
-  const usable = authReady(profile) && profile.account_status !== "inactive" && !profile.token_expired_at;
+  const usable = authReady(profile) && profile.account_status !== "inactive" && profile.account_status !== "blocked" && !profile.token_expired_at;
   const likesLocked = !usable || likesBusy(profile);
   likesBtn.disabled = likesLocked;
   likesStop.disabled = !(likesBusy(profile) || profile.likes_resume);
   likesBtn.title = usable
     ? ""
-    : (profile.token_expired_at
-      ? "Token expired."
+    : (profile.token_expired_at || profile.account_status === "blocked"
+      ? "Blocked. Log in again."
       : (profile.account_status === "inactive"
       ? "Inactive."
       : (profile.auth_reason || "Extract a working auth token before sending likes.")));
@@ -353,8 +371,8 @@ function updateCard(card, profile) {
   start.disabled = !usable || chatOn;
   start.title = usable
     ? ""
-    : (profile.token_expired_at
-      ? "Token expired."
+    : (profile.token_expired_at || profile.account_status === "blocked"
+      ? "Blocked. Log in again."
       : (profile.account_status === "inactive"
       ? "Inactive."
       : (profile.auth_reason || "Extract a working auth token before starting chat.")));

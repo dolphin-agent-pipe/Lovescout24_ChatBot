@@ -288,9 +288,15 @@ button:disabled {
 .account-badge.bad { background: var(--bad-bg); color: var(--bad); }
 .account-badge.run { background: var(--run-bg); color: var(--run); }
 
-.match-count { text-align: right; width: 8.25rem; }
+.card-stats {
+  display: flex;
+  gap: 18px;
+  justify-content: flex-end;
+}
 
-.match-number {
+.match-count { text-align: right; width: 7.4rem; }
+
+.match-number, .finished-number {
   display: block;
   font-size: 1.55rem;
   font-weight: 650;
@@ -395,7 +401,8 @@ input.likes-input {
 @media (max-width: 860px) {
   .top, main { width: min(1080px, calc(100% - 24px)); }
   .top { flex-wrap: wrap; align-items: flex-start; row-gap: 10px; }
-  .card-head { grid-template-columns: minmax(0, 1fr) 7.5rem; }
+  .card-head { grid-template-columns: minmax(0, 1fr) auto; }
+  .card-stats { gap: 12px; }
   .match-count { width: auto; }
   .remove { grid-column: 1 / -1; justify-self: start; }
   .parts { grid-template-columns: 1fr; }

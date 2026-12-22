@@ -11,8 +11,10 @@ from lovescout.proxy import ProxyUnavailable, proxies_for_phone
 from lovescout.store import store, utc_now
 
 INTERVAL_SEC = 120
+CHECK_SEC = 15
+REFRESH_WAIT_SEC = 120
 AUTO_EXTRACT_GAP_SEC = 600
-SEND_MARGIN_SEC = 30
+SEND_MARGIN_SEC = 60
 
 
 def _send_after() -> float:
@@ -22,18 +24,27 @@ def _send_after() -> float:
 
 
 def match_count_loop(stop: threading.Event) -> None:
+    next_counts = 0.0
     while not stop.is_set():
         try:
-            refresh_all()
+            pause_expiring_tokens()
+            start_due_refreshes()
+            import time
+
+            if time.time() >= next_counts:
+                refresh_all()
+                next_counts = time.time() + INTERVAL_SEC
         except Exception:
             traceback.print_exc()
-        if stop.wait(INTERVAL_SEC):
+        if stop.wait(CHECK_SEC):
             return
 
 
 def refresh_all() -> None:
     for profile in store.public_profiles():
         if profile.get("auth_status") in ("queued", "running"):
+            continue
+        if profile.get("token_refresh_at"):
             continue
         token_name = profile.get("token_profile") or profile.get("profile_name") or ""
         file_expired = saved_token_expired_at(token_name)
@@ -47,19 +58,81 @@ def refresh_all() -> None:
             refresh_profile(profile["id"])
 
 
+def pause_expiring_tokens() -> None:
+    for profile in store.public_profiles():
+        if profile.get("auth_status") in ("queued", "running"):
+            continue
+        if profile.get("token_refresh_at"):
+            continue
+        token_name = profile.get("token_profile") or profile.get("profile_name") or ""
+        file_expired = saved_token_expired_at(token_name)
+        if file_expired:
+            _handle_expired(profile, file_expired)
+
+
+def start_due_refreshes() -> None:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    for profile in store.public_profiles():
+        stamp = profile.get("token_refresh_at")
+        if not stamp or profile.get("auth_status") in ("queued", "running"):
+            continue
+        try:
+            when = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if now < when:
+            continue
+        profile_id = profile["id"]
+        store.update(
+            profile_id,
+            token_refresh_at=None,
+            auth_reason="Getting a new token.",
+        )
+        from lovescout.runner import runner
+
+        runner.enqueue_auth(profile_id)
+
+
 def _handle_expired(profile: dict, expired_at: str) -> None:
-    profile_id = profile["id"]
-    queued = _schedule_extract(profile_id)
-    current = store.get(profile_id) or profile
-    fields: dict = {"token_expired_at": expired_at}
-    if queued or current.get("auth_status") in ("queued", "running"):
-        fields["match_count_reason"] = "Token expired. Extracting a new one."
-    else:
-        fields["match_count_reason"] = "Token expired. It was not sent to LoveScout."
+    """Stop work one minute before expiry and schedule an automatic token refresh."""
+    pause_for_refresh(profile["id"], expired_at)
+
+
+def pause_for_refresh(profile_id: str, expired_at: str = "") -> None:
+    profile = store.get(profile_id)
+    if profile is None or profile.get("token_refresh_at"):
+        return
+    if profile.get("auth_status") in ("queued", "running"):
+        return
+    token_name = profile.get("token_profile") or profile.get("profile_name") or ""
+    when = expired_at or saved_token_expired_at(token_name) or str(profile.get("token_expired_at") or "")
+    from datetime import datetime, timedelta, timezone
+
+    refresh_at = (datetime.now(timezone.utc) + timedelta(seconds=REFRESH_WAIT_SEC)).replace(microsecond=0).isoformat()
+    reason = "Token expires within 1 minute. Waiting 2 minutes, then getting a new token."
+    fields: dict = {
+        "token_expired_at": when or None,
+        "token_refresh_at": refresh_at,
+        "auth_status": "failed",
+        "auth_reason": reason,
+        "auth_expires_at": None,
+        "match_count_reason": reason,
+    }
     if profile.get("chat_status") == "running":
         fields["chat_status"] = "off"
         fields["chat_reason"] = "Paused while the token updates."
         fields["chat_resume"] = True
+    likes_status = profile.get("likes_status")
+    target = int(profile.get("likes_target") or 200)
+    sent = int(profile.get("likes_sent") or 0)
+    if likes_status in ("running", "queued") or (profile.get("likes_resume") and sent < target):
+        fields["likes_resume"] = True
+        fields["likes_status"] = "failed"
+        fields["likes_reason"] = "Paused while the token updates."
     store.update(profile_id, **fields)
 
 
@@ -181,9 +254,26 @@ def _mark_inactive(profile_id: str, status: int) -> None:
     store.update(profile_id, **fields)
 
 
+def _close_phone(phone_id: str) -> None:
+    if not phone_id:
+        return
+    try:
+        from morelogin_openapi import api_headers, power_off
+
+        base, headers = api_headers()
+        power_off(base, headers, phone_id)
+    except Exception:
+        return
+
+
 def _schedule_extract(profile_id: str) -> bool:
     profile = store.get(profile_id)
     if profile is None or profile.get("auth_status") in ("queued", "running"):
+        return False
+    if profile.get("account_status") == "blocked" or profile.get("token_expired_at"):
+        return False
+    reason = str(profile.get("auth_reason") or "").lower()
+    if "log in again" in reason:
         return False
     if _auto_extract_recent(profile.get("auth_auto_at")) and not profile.get("likes_resume"):
         return False

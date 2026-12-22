@@ -68,7 +68,7 @@ def run_likes(profile_id: str, progress: Progress) -> None:
         progress(f"Sending up to {target} likes…")
     liked: set[str] = set()
     search_state: dict[str, list[str]] = defaultdict(list)
-    skipped = disliked = 0
+    disliked = blacklisted = 0
     empty_rounds = 0
     stop_reason = ""
     hard_fail = False
@@ -132,15 +132,20 @@ def run_likes(profile_id: str, progress: Progress) -> None:
             user_id = str(candidate.get("userId") or candidate.get("uid") or "")
             if not user_id or user_id in liked:
                 continue
-            if blacklist_contains(user_id):
-                skipped += 1
-                liked.add(str(user_id))
-                search_state[search_bucket(candidate)].append(str(user_id))
-                progress_made = True
-                progress(f"Skipped {skipped} already on the blacklist.")
-                continue
             tracking = candidate.get("trackingId") or candidate.get("callId")
-            send_dislike = random.random() < DISLIKE_CHANCE
+            try:
+                listed = blacklist_contains(user_id)
+            except BlacklistUnavailable:
+                if not _pause(profile_id, 2.0):
+                    stop_reason = "Stopped."
+                    break
+                try:
+                    listed = blacklist_contains(user_id)
+                except BlacklistUnavailable as exc:
+                    stop_reason = str(exc)
+                    hard_fail = True
+                    break
+            send_dislike = listed or random.random() < DISLIKE_CHANCE
             try:
                 if send_dislike:
                     status, data = dislike_user(auth, str(user_id), tracking, proxies)
@@ -172,10 +177,20 @@ def run_likes(profile_id: str, progress: Progress) -> None:
                     hard_fail = True
                     break
                 disliked += 1
+                if listed:
+                    blacklisted += 1
                 liked.add(str(user_id))
                 search_state[search_bucket(candidate)].append(str(user_id))
                 progress_made = True
-                progress(f"Disliked 1. Sent {ok} of {target} likes ({source}).")
+                if listed:
+                    note = (
+                        f"Sent {ok} of {target} likes ({source}). "
+                        f"Disliked {blacklisted} already on the blacklist."
+                    )
+                else:
+                    note = f"Disliked 1. Sent {ok} of {target} likes ({source})."
+                progress(note)
+                _persist(profile_id, ok, fail, mutual, likes_remaining, "running", note)
                 if not _pause(profile_id, random.uniform(LIKE_PAUSE_MIN_SEC, LIKE_PAUSE_MAX_SEC)):
                     stop_reason = "Stopped."
                     break
@@ -223,14 +238,14 @@ def run_likes(profile_id: str, progress: Progress) -> None:
                 break
 
     if stop_reason == "Stopped." or _stop_requested(profile_id):
-        summary = _summary(ok, fail, mutual, likes_remaining, skipped, disliked, f"Stopped after {ok} likes.")
+        summary = _summary(ok, fail, mutual, likes_remaining, blacklisted, disliked, f"Stopped after {ok} likes.")
         _persist(profile_id, ok, fail, mutual, likes_remaining, "off", summary)
         store.update(profile_id, likes_resume=False)
         progress(summary)
         return
     if ok >= target and not stop_reason:
         stop_reason = f"Sent {ok} likes."
-    summary = _summary(ok, fail, mutual, likes_remaining, skipped, disliked, stop_reason or f"Sent {ok} likes.")
+    summary = _summary(ok, fail, mutual, likes_remaining, blacklisted, disliked, stop_reason or f"Sent {ok} likes.")
     final = "failed" if hard_fail or ok == 0 else "done"
     _persist(profile_id, ok, fail, mutual, likes_remaining, final, summary)
     store.update(profile_id, likes_resume=False)
@@ -242,15 +257,15 @@ def _summary(
     fail: int,
     mutual: int,
     remaining: int | None,
-    skipped: int,
+    blacklisted: int,
     disliked: int,
     reason: str,
 ) -> str:
     parts = [reason]
     if disliked:
         parts.append(f"{disliked} disliked.")
-    if skipped:
-        parts.append(f"{skipped} skipped, already on the blacklist.")
+    if blacklisted:
+        parts.append(f"{blacklisted} already on the blacklist.")
     if mutual:
         parts.append(f"{mutual} mutual.")
     if fail:
@@ -419,14 +434,22 @@ def _expire(profile_id: str, reason: str) -> None:
     profile = store.get(profile_id) or {}
     name = profile.get("token_profile") or profile.get("profile_name") or ""
     expired_at = saved_token_expired_at(name)
+    if expired_at:
+        store.update(profile_id, likes_resume=True)
+        from lovescout.matches_job import pause_for_refresh
+
+        pause_for_refresh(profile_id, expired_at)
+        return
     resume_likes = bool((store.get(profile_id) or {}).get("likes_resume"))
     clear_cached_token(name)
-    store.mark_auth_failed(profile_id, reason, fail_likes=True, resume_chat=bool(expired_at or resume_likes))
-    fields = {"likes_status": "failed", "likes_reason": reason, "likes_at": utc_now()}
-    if expired_at:
-        fields["token_expired_at"] = expired_at
-    store.update(profile_id, **fields)
-    if expired_at or resume_likes:
+    store.mark_auth_failed(profile_id, reason, fail_likes=True, resume_chat=False)
+    store.update(
+        profile_id,
+        likes_status="failed",
+        likes_reason=reason,
+        likes_at=utc_now(),
+    )
+    if resume_likes:
         from lovescout.matches_job import _schedule_extract
 
         _schedule_extract(profile_id)

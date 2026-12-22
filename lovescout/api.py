@@ -78,14 +78,16 @@ def read_saved_token(profile_name: str) -> str:
     return raw if raw.startswith("Bearer ") else f"Bearer {raw}"
 
 
+STOP_MARGIN_SEC = 60
+
+
 def saved_token_expired_at(profile_name: str) -> str | None:
-    """UTC expiry if the saved token exists and its exp time has passed."""
+    """UTC expiry if the saved token exists and expires within the stop margin."""
     raw = read_saved_token(profile_name)
     if not raw:
         return None
     exp = token_expiry(raw)
-    # Same 30s margin as cached_token: do not send a token that is about to expire.
-    if exp is None or exp > time.time() + 30:
+    if exp is None or exp > time.time() + STOP_MARGIN_SEC:
         return None
     return expiry_iso(raw)
 
@@ -114,7 +116,7 @@ def cached_token(profile_name: str) -> str:
     if not raw:
         raise SessionExpired("No saved token. Extract again.")
     exp = token_expiry(raw)
-    if exp is not None and exp < time.time() + 30:
+    if exp is not None and exp <= time.time() + STOP_MARGIN_SEC:
         raise SessionExpired("Session expired. Extract the auth token again.")
     return raw if raw.startswith("Bearer ") else f"Bearer {raw}"
 
